@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FollowMe · TrailTimer</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root{--bg:#0E1116;--s:#161A21;--s2:#1E232C;--line:#262C36;--t:#F2F4F7;--m:#8B95A3;--o:#FF6B1A;--g:#9BE15D;--r:#FF5A5F}
+  *{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--t);font:15px/1.4 Roboto,system-ui,sans-serif}
+  #map{position:absolute;inset:0}
+  .top{position:absolute;top:12px;left:12px;right:12px;z-index:500;display:flex;gap:8px;align-items:center}
+  .pill{background:rgba(22,26,33,.95);border:1px solid var(--line);border-radius:999px;padding:7px 12px;font-size:13px;display:flex;gap:6px;align-items:center}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--m)}
+  .sheet{position:absolute;left:12px;right:12px;bottom:12px;z-index:500;background:rgba(22,26,33,.97);border:1px solid var(--line);border-radius:20px;padding:14px 16px}
+  .lbl{color:var(--m);font-size:11px;letter-spacing:1.2px;font-weight:600;text-transform:uppercase}
+  .name{font-size:18px;font-weight:600;margin:2px 0 8px}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .v{font:700 24px/1.1 "Roboto Condensed","Arial Narrow",sans-serif}
+  .seg{color:var(--o);font-weight:600;margin-top:8px;font-size:13px}
+  .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;z-index:600;background:var(--bg);color:var(--m)}
+  .leaflet-control-attribution{background:rgba(14,17,22,.7)!important;color:var(--m)!important}
+  .leaflet-control-attribution a{color:var(--t)!important}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="top"><div class="pill"><span class="dot" id="dot"></span><span id="state">Loading…</span></div><div class="pill" id="ago" style="margin-left:auto">–</div></div>
+<div class="sheet">
+  <div class="lbl">FollowMe · TrailTimer</div>
+  <div class="name" id="who">–</div>
+  <div class="grid">
+    <div><div class="lbl">Time</div><div class="v" id="el">–</div></div>
+    <div><div class="lbl">Km</div><div class="v" id="km">–</div></div>
+    <div><div class="lbl">Km/h</div><div class="v" id="sp">–</div></div>
+    <div><div class="lbl">Heart</div><div class="v" id="hr">–</div></div>
+    <div><div class="lbl">Battery</div><div class="v" id="bat">–</div></div>
+    <div><div class="lbl">Map</div><div class="v"><a id="gm" style="color:var(--o);font-size:16px" target="_blank" rel="noopener">Open ↗</a></div></div>
+  </div>
+  <div class="seg" id="seg"></div>
+</div>
+<div class="msg" id="msg" style="display:none"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(function(){
+  const q = new URLSearchParams(location.search);
+  const db = (q.get('db')||'').replace(/\/+$/,'');
+  const r = (q.get('r')||'').replace(/[^a-z0-9]/g,'');
+  const $ = id => document.getElementById(id);
+  const fail = t => { $('msg').textContent = t; $('msg').style.display = 'flex'; };
+  // only Firebase Realtime Database hosts are allowed
+  if (!/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.(firebaseio\.com|firebasedatabase\.app)$/.test(db) || r.length < 12) {
+    fail('This FollowMe link is not complete.'); return;
+  }
+  const map = L.map('map', {zoomControl:false, attributionControl:true}).setView([39.2, 26.3], 11);
+  L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {maxZoom:17,
+    attribution:'Map: © OpenTopoMap (CC-BY-SA), © OpenStreetMap contributors'}).addTo(map);
+  const line = L.polyline([], {color:'#FF6B1A', weight:5, opacity:.95}).addTo(map);
+  const me = L.circleMarker([0,0], {radius:9, color:'#fff', weight:3, fillColor:'#FF6B1A', fillOpacity:1});
+  let first = true, lastT = 0;
+
+  const fmt = ms => { const s = Math.floor(ms/1000), h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60;
+    return (h? h+':'+String(m).padStart(2,'0') : m) + ':' + String(x).padStart(2,'0'); };
+
+  async function load(){
+    try {
+      const res = await fetch(db + '/rides/' + r + '.json', {cache:'no-store'});
+      if (res.status === 401) { fail('This ride has ended, or the link has expired.'); return; }
+      const d = await res.json();
+      if (!d) { fail('Ride not found.'); return; }
+      const s = d.s || {};
+      $('who').textContent = (d.name || 'A rider') + ' · started ' + new Date(d.start).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+      const pts = d.p ? Object.keys(d.p).sort().map(k => d.p[k]) : [];
+      if (pts.length) line.setLatLngs(pts);
+      if (s.lat != null) {
+        me.setLatLng([s.lat, s.lng]).addTo(map);
+        $('gm').href = 'https://www.google.com/maps?q=' + s.lat + ',' + s.lng;
+        if (first) { map.setView([s.lat, s.lng], 14); first = false; }
+        else if (!map.getBounds().pad(-0.15).contains([s.lat, s.lng])) map.panTo([s.lat, s.lng]);
+      }
+      $('el').textContent = s.el != null ? fmt(s.el) : '–';
+      $('km').textContent = s.dist != null ? (s.dist/1000).toFixed(2) : '–';
+      $('sp').textContent = s.spd != null ? Math.round(s.spd) : '–';
+      $('hr').textContent = s.hr ? s.hr : '–';
+      $('bat').textContent = s.bat != null ? s.bat + '%' : '–';
+      $('seg').textContent = s.seg ? 'On segment: ' + s.seg : '';
+      lastT = s.t || 0;
+      const ended = s.status === 'ended';
+      const stale = Date.now() - lastT > 120000;
+      $('state').textContent = ended ? 'Ride ended' : stale ? 'Live · no signal for a while' : 'Live';
+      $('dot').style.background = ended ? '#8B95A3' : stale ? '#FF5A5F' : '#9BE15D';
+      return ended;
+    } catch (e) { $('state').textContent = 'Connecting…'; }
+  }
+  function tick(){ $('ago').textContent = lastT ? 'Updated ' + Math.max(0, Math.round((Date.now()-lastT)/1000)) + ' s ago' : '–'; }
+  setInterval(tick, 1000);
+  (async function loop(){ const ended = await load(); setTimeout(loop, ended ? 60000 : 10000); })();
+})();
+</script>
+</body>
+</html>
